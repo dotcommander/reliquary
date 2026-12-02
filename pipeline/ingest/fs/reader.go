@@ -111,9 +111,7 @@ func New(cfg Config) (*Reader, error) {
 		batchSize:    batchSize,
 		maxFileBytes: maxFileBytes,
 		include:      cfg.Include,
-		open: func(path string) (sourceFile, error) {
-			return os.Open(path)
-		},
+		open:         openSourceFile,
 	}, nil
 }
 
