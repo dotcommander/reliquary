@@ -76,10 +76,7 @@ func (a *App) Ingest(ctx context.Context, docs ...document.Document) (int, error
 		if !ok {
 			return 0, indexcontract.ErrIdentityReplacementUnsupported
 		}
-		if err := replacer.ReplaceDocumentsWithIdentity(ctx, a.indexIdentity, replacements); err != nil {
-			return 0, err
-		}
-		return 0, nil
+		return 0, replacer.ReplaceDocumentsWithIdentity(ctx, a.indexIdentity, replacements)
 	}
 	if err := a.index.ReplaceDocuments(ctx, replacements); err != nil {
 		return 0, err

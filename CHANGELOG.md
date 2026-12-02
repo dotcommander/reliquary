@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.20.0 (2026-12-02)
+
+### Fixed
+
+- Check index identity atomically when an ingest writes no chunks, so an empty
+  replacement cannot delete documents from another index identity.
+- Preserve source text and UTF-8 boundaries in token chunks. Load the embedded
+  token vocabularies without network requests or a disk cache.
+- Preserve the embedder-reported model across split batches and reject batches
+  that disagree on the model or vector dimension.
+- Avoid waiting on a FIFO that replaces a regular input file on Unix. Wait for
+  judgment cache eviction workers to exit when closing their stores.
+
+### Changed
+
+- Remove unused Hamming calculations from near-duplicate search without changing
+  the exact cosine comparison or results.
+
+### Compatibility
+
+- Custom indexes must implement `index.IdentityDocumentReplacer` for ingests in
+  which every document produces zero chunks. Otherwise `Ingest` returns
+  `ErrIdentityReplacementUnsupported`.
+- If your index used the previous token chunker, choose a new chunking identity
+  and rebuild by re-ingesting the original documents.
+
 ## v0.19.0 (2026-11-20)
 
 ### Fixed
