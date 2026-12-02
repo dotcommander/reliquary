@@ -56,6 +56,22 @@ type Index interface {
 	Search(ctx context.Context, query IndexQuery) ([]*retrieval.Result, error)
 }
 
+// ErrIdentityReplacementUnsupported reports an index without identity-checked
+// replacement support. Empty App ingests require this capability because an
+// empty replacement has no result carrying the caller's identity.
+var ErrIdentityReplacementUnsupported = errors.New("reliquary index: identity-checked replacement unsupported")
+
+// IdentityDocumentReplacer atomically checks the expected identity and applies
+// replacements under the same lock or transaction. It must reject mismatches
+// with ErrIdentityMismatch, including when every Results slice is empty. An
+// empty replacement on a fresh index leaves identity unestablished.
+//
+// Custom indexes used for empty App ingests must implement this capability.
+// A separate Search followed by ReplaceDocuments cannot provide this guarantee.
+type IdentityDocumentReplacer interface {
+	ReplaceDocumentsWithIdentity(ctx context.Context, identity string, replacements []DocumentReplacement) error
+}
+
 // OwnedResults marks indexes whose Search results are detached from stored
 // embeddings and nested JSON metadata. Implementations must also detach
 // SearchScoredCandidates results if they support that optional capability.

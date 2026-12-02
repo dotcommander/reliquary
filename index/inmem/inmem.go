@@ -91,6 +91,15 @@ func (i *Index) Upsert(ctx context.Context, items []*retrieval.Result) error {
 // ReplaceDocuments atomically replaces complete document revisions. Empty
 // result sets delete their document.
 func (i *Index) ReplaceDocuments(ctx context.Context, replacements []indexcontract.DocumentReplacement) error {
+	return i.replaceDocuments(ctx, nil, replacements)
+}
+
+// ReplaceDocumentsWithIdentity checks identity atomically with replacement.
+func (i *Index) ReplaceDocumentsWithIdentity(ctx context.Context, identity string, replacements []indexcontract.DocumentReplacement) error {
+	return i.replaceDocuments(ctx, &identity, replacements)
+}
+
+func (i *Index) replaceDocuments(ctx context.Context, identity *string, replacements []indexcontract.DocumentReplacement) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -104,13 +113,9 @@ func (i *Index) ReplaceDocuments(ctx context.Context, replacements []indexcontra
 
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	nextSpace := i.space
-	for _, replacement := range replacements {
-		var err error
-		nextSpace, err = nextSpace.ValidateResults(replacement.Results)
-		if err != nil {
-			return err
-		}
+	nextSpace, err := i.space.ValidateReplacements(identity, replacements)
+	if err != nil {
+		return err
 	}
 	// Stage all fallible work before mutating either map. Search takes a snapshot
 	// under the same lock, so readers see only complete revisions.

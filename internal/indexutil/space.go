@@ -17,6 +17,26 @@ type Space struct {
 	Dimension   int
 }
 
+// ValidateReplacements validates explicit replacement identities and result
+// spaces together. Callers hold their mutation lock or transaction until the
+// returned space and replacement results are committed.
+func (s Space) ValidateReplacements(identity *string, replacements []indexcontract.DocumentReplacement) (Space, error) {
+	next := s
+	for _, replacement := range replacements {
+		var err error
+		next, err = next.ValidateResults(replacement.Results)
+		if err != nil {
+			return s, err
+		}
+	}
+	if identity != nil {
+		if err := next.ValidateQuery(indexcontract.IndexQuery{Identity: *identity}); err != nil {
+			return s, err
+		}
+	}
+	return next, nil
+}
+
 // ReconcileLegacy fills unestablished state from the space inferred from
 // legacy rows. Established state remains authoritative when it agrees with
 // legacy rows. The receiver is unchanged when reconciliation fails.

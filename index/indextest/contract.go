@@ -23,6 +23,7 @@ type Factory func() indexcontract.Index
 func Run(t *testing.T, newIndex Factory) {
 	t.Helper()
 	runTextContract(t, newIndex)
+	runIdentityReplacementContract(t, newIndex)
 
 	t.Run("upsert overwrite and latest value", func(t *testing.T) {
 		idx := newIndex()

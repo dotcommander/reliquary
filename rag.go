@@ -18,10 +18,16 @@ import (
 
 const defaultRRFK = 60
 
+// ErrIdentityReplacementUnsupported reports that an empty ingest cannot be
+// safely applied because the index lacks identity-checked replacement support.
+var ErrIdentityReplacementUnsupported = indexcontract.ErrIdentityReplacementUnsupported
+
 // Ingest chunks each document with the App's strategy, embeds every chunk, and
 // atomically replaces all prior chunks for every supplied document. A document
 // that produces no chunks deletes its prior revision. Document IDs must be
 // non-blank and unique within the call. It returns the number of chunks produced.
+// When every document produces zero chunks, the index must implement
+// index.IdentityDocumentReplacer or Ingest returns ErrIdentityReplacementUnsupported.
 func (a *App) Ingest(ctx context.Context, docs ...document.Document) (int, error) {
 	if err := a.ensureReady(); err != nil {
 		return 0, err
@@ -47,10 +53,6 @@ func (a *App) Ingest(ctx context.Context, docs ...document.Document) (int, error
 		if err := retrieval.EmbedResults(ctx, a.embedder, items); err != nil {
 			return 0, err
 		}
-	} else {
-		if _, err := a.index.Search(ctx, IndexQuery{Identity: a.indexIdentity, Limit: 1}); err != nil {
-			return 0, err
-		}
 	}
 	replacements := make([]DocumentReplacement, len(docs))
 	byDocument := make(map[string]int, len(docs))
@@ -68,6 +70,16 @@ func (a *App) Ingest(ctx context.Context, docs ...document.Document) (int, error
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
+	}
+	if len(items) == 0 {
+		replacer, ok := a.index.(indexcontract.IdentityDocumentReplacer)
+		if !ok {
+			return 0, indexcontract.ErrIdentityReplacementUnsupported
+		}
+		if err := replacer.ReplaceDocumentsWithIdentity(ctx, a.indexIdentity, replacements); err != nil {
+			return 0, err
+		}
+		return 0, nil
 	}
 	if err := a.index.ReplaceDocuments(ctx, replacements); err != nil {
 		return 0, err

@@ -117,6 +117,15 @@ func (i *Index) Upsert(ctx context.Context, items []*retrieval.Result) error {
 // ReplaceDocuments atomically replaces complete document revisions in both
 // the base and FTS tables. Empty result sets delete their document.
 func (i *Index) ReplaceDocuments(ctx context.Context, replacements []indexcontract.DocumentReplacement) error {
+	return i.replaceDocuments(ctx, nil, replacements)
+}
+
+// ReplaceDocumentsWithIdentity checks identity in the replacement transaction.
+func (i *Index) ReplaceDocumentsWithIdentity(ctx context.Context, identity string, replacements []indexcontract.DocumentReplacement) error {
+	return i.replaceDocuments(ctx, &identity, replacements)
+}
+
+func (i *Index) replaceDocuments(ctx context.Context, identity *string, replacements []indexcontract.DocumentReplacement) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -132,7 +141,7 @@ func (i *Index) ReplaceDocuments(ctx context.Context, replacements []indexcontra
 		for _, replacement := range replacements {
 			replacementItems = append(replacementItems, replacement.Results...)
 		}
-		space, err = space.ValidateResults(replacementItems)
+		space, err = space.ValidateReplacements(identity, replacements)
 		if err != nil {
 			return err
 		}

@@ -209,6 +209,10 @@ transports, and retry policy remain caller-owned.
 `App.Ingest` treats each document as a complete revision and atomically replaces
 its previous chunks. Custom indexes must implement `index.Index`, including
 `ReplaceDocuments`, and should run the shared `index/indextest` contract suite.
+For ingests where every document produces zero chunks, custom indexes must also
+implement `index.IdentityDocumentReplacer`. Its `ReplaceDocumentsWithIdentity`
+method must check identity within the replacement lock or transaction. Without
+this capability, empty ingests return `ErrIdentityReplacementUnsupported`.
 Custom embedders should run `embedding/embeddingtest`.
 
 ## Packages
