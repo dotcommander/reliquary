@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/pkoukk/tiktoken-go"
 )
@@ -11,9 +12,14 @@ import (
 // Default token encoding for LLM chunking.
 const defaultEncoding = "cl100k_base"
 
-// encoderCache caches tiktoken encoders by name. GetEncoding is expensive
-// (~26ms) because it builds a regex token encoder from BPE vocabulary on each call.
-var encoderCache sync.Map // map[string]*tiktoken.Tiktoken
+// Each supported vocabulary is initialized once, even on concurrent first use.
+var encoderCache = func() map[string]func() (*tiktoken.Tiktoken, error) {
+	cache := make(map[string]func() (*tiktoken.Tiktoken, error), len(localEncodings))
+	for name := range localEncodings {
+		cache[name] = sync.OnceValues(func() (*tiktoken.Tiktoken, error) { return newLocalEncoder(name) })
+	}
+	return cache
+}()
 
 // Tokenizer is the consumer-owned tokenization boundary used for chunk sizing
 // and preflight estimates. Implementations must use the tokenizer associated
@@ -75,19 +81,12 @@ func (t *TiktokenTokenizer) decode(tokens []int) (string, error) {
 	return enc.Decode(tokens), nil
 }
 
-// getEncoder returns a cached tiktoken encoder, creating it on first access.
-// LoadOrStore ensures only one goroutine's value wins under concurrent calls;
-// any duplicate encoder is discarded and the stored value is returned.
-func getEncoder(encoding string) (*tiktoken.Tiktoken, error) {
-	if v, ok := encoderCache.Load(encoding); ok {
-		return v.(*tiktoken.Tiktoken), nil
+func getEncoder(name string) (*tiktoken.Tiktoken, error) {
+	load, ok := encoderCache[name]
+	if !ok {
+		return nil, fmt.Errorf("unknown encoding %q", name)
 	}
-	enc, err := tiktoken.GetEncoding(encoding)
-	if err != nil {
-		return nil, err
-	}
-	actual, _ := encoderCache.LoadOrStore(encoding, enc)
-	return actual.(*tiktoken.Tiktoken), nil
+	return load()
 }
 
 // tokenBasedChunker splits text at token boundaries using tiktoken.
@@ -104,7 +103,8 @@ func (t *tokenBasedChunker) Strategy() Strategy {
 }
 
 // Chunk splits text into chunks of at most `size` tokens with `overlap` token overlap.
-// Falls back to word-boundary splitting if the encoding is unavailable.
+// A rune that requires more than size tokens is emitted whole and can exceed
+// that budget. Falls back to word-boundary splitting if the encoding is unavailable.
 func (t *tokenBasedChunker) Chunk(text string, size int, overlap int) []Chunk {
 	if size <= 0 || text == "" {
 		return nil
@@ -116,126 +116,63 @@ func (t *tokenBasedChunker) Chunk(text string, size int, overlap int) []Chunk {
 		effectiveOverlap = size - 1
 	}
 
-	tokenizer, err := NewTiktokenTokenizer(t.encoding)
-	if err != nil {
-		// Approximate 4 chars per token and fall back to word-boundary splitting.
-		return t.fallback(text, size*4, effectiveOverlap*4)
-	}
-
-	tokens, err := tokenizer.Encode(text)
+	encoder, err := getEncoder(t.encoding)
 	if err != nil {
 		return t.fallback(text, size*4, effectiveOverlap*4)
 	}
+	tokens := encoder.Encode(text, nil, nil)
 	if len(tokens) == 0 {
 		return nil
 	}
 
-	var chunks []Chunk
-	chunkID := 0
-	cursor := 0
-
-	// size is positive, so this is always at least one token.
-	step := size - effectiveOverlap
-
-	for start := 0; start < len(tokens); start += step {
-		end := start + size
-		if end > len(tokens) {
-			end = len(tokens)
-		}
-
-		chunkTokens := tokens[start:end]
-		chunkText, err := tokenizer.decode(chunkTokens)
-		if err != nil {
+	// BPE tokens can contain partial UTF-8 runes. Track their byte boundaries
+	// against the original text, then choose complete-rune windows.
+	offsets := make([]int, len(tokens)+1)
+	for i, token := range tokens {
+		piece := encoder.Decode([]int{token})
+		if !strings.HasPrefix(text[offsets[i]:], piece) {
 			return t.fallback(text, size*4, effectiveOverlap*4)
 		}
+		offsets[i+1] = offsets[i] + len(piece)
+	}
 
-		// Clean up boundaries for mid-text splits.
-		if end < len(tokens) {
-			chunkText = cleanChunkEnd(chunkText)
-		}
-		if start > 0 {
-			chunkText = cleanChunkStart(chunkText)
-		}
+	if offsets[len(tokens)] != len(text) {
+		return t.fallback(text, size*4, effectiveOverlap*4)
+	}
 
-		if chunkText != "" {
-			startChar, endChar := findTokenChunkSpan(text, chunkText, cursor)
-			if endChar > startChar {
-				if effectiveOverlap == 0 {
-					cursor = endChar
-				} else {
-					// Overlapped windows may begin before the previous chunk ends.
-					// Advancing from the prior start still disambiguates repeated
-					// text while allowing the next source span to overlap.
-					cursor = startChar + 1
-				}
+	var chunks []Chunk
+	for start := 0; start < len(tokens); {
+		end := start + min(size, len(tokens)-start)
+		for end > start && offsets[end] < len(text) && !utf8.RuneStart(text[offsets[end]]) {
+			end--
+		}
+		// A rune that needs more than size tokens is indivisible. Preserve it
+		// in one chunk, even though that chunk exceeds the requested budget.
+		if end == start {
+			end++
+			for end < len(tokens) && !utf8.RuneStart(text[offsets[end]]) {
+				end++
 			}
-			chunk := buildChunkWithSpan(chunkID, chunkText, startChar, endChar)
-			chunk.TokenCount = len(chunkTokens)
-			chunks = append(chunks, chunk)
-			chunkID++
 		}
-
+		chunkText := text[offsets[start]:offsets[end]]
+		chunk := buildChunkWithSpan(len(chunks), chunkText, offsets[start], offsets[end])
+		chunk.TokenCount = len(encoder.Encode(chunkText, nil, nil))
+		chunks = append(chunks, chunk)
 		if end == len(tokens) {
 			break
 		}
-	}
-
-	chunks = EnforceHardLimits(chunks, LimitOptions{MaxChars: size * 6, Overlap: effectiveOverlap, OriginalText: text})
-	for i := range chunks {
-		count, err := tokenizer.Count(chunks[i].Text)
-		if err != nil {
-			return t.fallback(text, size*4, effectiveOverlap*4)
+		next := max(start+1, end-effectiveOverlap)
+		for next < end && !utf8.RuneStart(text[offsets[next]]) {
+			next++
 		}
-		chunks[i].TokenCount = count
+		start = next
 	}
-
 	return chunks
-}
-
-// findTokenChunkSpan locates byte offsets for chunkText within original starting
-// from cursor. Uses monotonically increasing start offsets so repeated token
-// sequences are disambiguated while overlapped chunks may retain overlapping
-// spans. Returns (0, 0) if no match is found.
-func findTokenChunkSpan(original, chunkText string, cursor int) (int, int) {
-	if cursor < 0 {
-		cursor = 0
-	}
-	idx := strings.Index(original[cursor:], chunkText)
-	if idx >= 0 {
-		s := cursor + idx
-		return s, s + len(chunkText)
-	}
-	return 0, 0
 }
 
 func (t *tokenBasedChunker) fallback(text string, size int, overlap int) []Chunk {
 	chunker := newWordBoundaryChunker()
 	return chunker.Chunk(text, size, overlap)
-}
-
-// cleanChunkStart removes a likely partial word at the start of a chunk.
-func cleanChunkStart(text string) string {
-	idx := strings.IndexFunc(text, func(r rune) bool {
-		return r == ' ' || r == '\n' || r == '\t'
-	})
-	if idx > 0 && idx < 10 {
-		return text[idx+1:]
-	}
-	return text
-}
-
-// cleanChunkEnd tries to end the chunk at a sentence or word boundary.
-func cleanChunkEnd(text string) string {
-	lastPeriod := strings.LastIndexAny(text, ".!?")
-	lastSpace := strings.LastIndexAny(text, " \n\t")
-
-	if lastPeriod > 0 && lastPeriod > len(text)-20 {
-		return text[:lastPeriod+1]
-	}
-	if lastSpace > 0 && lastSpace > len(text)-10 {
-		return text[:lastSpace]
-	}
-	return text
 }
 
 // CountTokens returns the token count for text using the named tiktoken encoding.

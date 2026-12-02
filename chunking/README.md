@@ -107,7 +107,13 @@ error for unrecognized names. Empty encoding defaults to `cl100k_base`.
 tokens, err := chunking.CountTokens("hello world", "cl100k_base")
 ```
 
-Token encoders are cached by encoding name.
+Token encoders are cached by encoding name. All supported vocabularies are
+embedded, so tokenizer initialization performs no network requests or disk-cache
+access. Token chunking preserves the full source text and UTF-8 rune boundaries.
+An indivisible rune that needs more tokens than the requested chunk size is
+emitted whole and can exceed that size. If an existing index used the previous
+token chunker, choose a new chunking identity and re-ingest the original documents
+to recover text omitted by the old boundaries.
 
 ## Token Budget Composition
 
