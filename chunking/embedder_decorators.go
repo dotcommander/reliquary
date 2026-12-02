@@ -2,6 +2,7 @@ package chunking
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/dotcommander/reliquary/embedding"
@@ -28,7 +29,7 @@ func (b *batchLimitedEmbedder) Embed(ctx context.Context, req embedding.Request)
 	if len(req.Inputs) <= b.max {
 		return b.inner.Embed(ctx, req)
 	}
-	var out []embedding.Vector
+	out := embedding.Result{Vectors: make([]embedding.Vector, 0, len(req.Inputs))}
 	for start := 0; start < len(req.Inputs); start += b.max {
 		end := min(start+b.max, len(req.Inputs))
 		part := req
@@ -37,12 +38,17 @@ func (b *batchLimitedEmbedder) Embed(ctx context.Context, req embedding.Request)
 		if err != nil {
 			return embedding.Result{}, err
 		}
-		if len(res.Vectors) != end-start {
-			return embedding.Result{}, embedding.ErrInvalidResult
+		if err := embedding.ValidateResult(part, res); err != nil {
+			return embedding.Result{}, err
 		}
-		out = append(out, res.Vectors...)
+		if start == 0 {
+			out.Model = res.Model
+		} else if res.Model != out.Model || len(res.Vectors[0]) != len(out.Vectors[0]) {
+			return embedding.Result{}, fmt.Errorf("%w: embedding space changed between sub-batches at input %d", embedding.ErrInvalidResult, start)
+		}
+		out.Vectors = append(out.Vectors, res.Vectors...)
 	}
-	return embedding.Result{Model: req.Model, Vectors: out}, nil
+	return out, nil
 }
 
 // LatchedBatchEmbedder records the first EmbedBatch error of the wrapped

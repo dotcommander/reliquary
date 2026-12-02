@@ -122,3 +122,42 @@ func TestLatchBatchEmbedderNilInner(t *testing.T) {
 		t.Fatal("nil inner must return nil")
 	}
 }
+
+type resolvingEmbedder struct {
+	models []embedding.ModelRef
+}
+
+func (e *resolvingEmbedder) Embed(_ context.Context, req embedding.Request) (embedding.Result, error) {
+	model := e.models[0]
+	e.models = e.models[1:]
+	vectors := make([]embedding.Vector, len(req.Inputs))
+	for i := range vectors {
+		vectors[i] = embedding.Vector{1, 0}
+	}
+	return embedding.Result{Model: model, Vectors: vectors}, nil
+}
+
+func TestLimitBatchSizePreservesResolvedSpace(t *testing.T) {
+	model := embedding.ModelRef{Name: "resolved", Dim: 2}
+	for _, tc := range []struct {
+		name      string
+		second    embedding.ModelRef
+		wantError bool
+	}{
+		{"consistent", model, false},
+		{"model changed", embedding.ModelRef{Name: "other", Dim: 2}, true},
+		{"malformed sub-result", embedding.ModelRef{Name: "resolved", Dim: 3}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := LimitBatchSize(&resolvingEmbedder{models: []embedding.ModelRef{model, tc.second}}, 1)
+			res, err := e.Embed(context.Background(), embedding.Request{Inputs: []string{"a", "b"}})
+			if tc.wantError {
+				if !errors.Is(err, embedding.ErrInvalidResult) || len(res.Vectors) != 0 {
+					t.Fatalf("result = %+v, error = %v", res, err)
+				}
+			} else if err != nil || res.Model != model || len(res.Vectors) != 2 {
+				t.Fatalf("result = %+v, error = %v", res, err)
+			}
+		})
+	}
+}
