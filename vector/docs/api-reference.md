@@ -144,7 +144,7 @@ groups := vectors.NearDuplicateGroups(corpus, 0.92) // connected components, siz
 pairs  := vectors.NearDuplicatePairs(corpus, 0.92)  // raw linked (i<j) index pairs
 ```
 
-v1 verifies every pair with exact `Cosine32`, so the result is identical to a brute-force `Cosine32` scan — no true positive is dropped. Binary quantization (`ComputeMedians` + `Quantize`) is wired in as the O(n) screen a future radius-bounded prefilter would consume; median-threshold quantization admits no safe tight Hamming↔cosine bound, so v1 does not prune by Hamming radius.
+Both helpers compare every pair of nonempty, equal-dimension vectors using exact `Cosine32`.
 
 ### `NearDuplicateGroups(vecs [][]float32, cosineThreshold float32) [][]int`
 
