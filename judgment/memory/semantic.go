@@ -21,11 +21,11 @@ import (
 // The embedder is injected and stays caller-owned; the store performs no
 // network or provider I/O of its own beyond that embedder call.
 type SemanticStore struct {
-	cache     *ttlcache.Cache[Key, semanticEntry]
-	embedder  embedding.Embedder
-	model     embedding.ModelRef
-	threshold float32
-	closeOnce sync.Once
+	cache       *ttlcache.Cache[Key, semanticEntry]
+	embedder    embedding.Embedder
+	model       embedding.ModelRef
+	threshold   float32
+	stopCleanup func()
 
 	setMu    sync.Mutex
 	scopedMu sync.RWMutex
@@ -135,7 +135,7 @@ func NewSemantic(cfg SemanticConfig, opts ...Option) (*SemanticStore, error) {
 	cache.OnEviction(func(_ context.Context, _ ttlcache.EvictionReason, item *ttlcache.Item[Key, semanticEntry]) {
 		store.removeScoped(item)
 	})
-	go cache.Start() // Cleanup goroutine: exits when Close calls Stop.
+	store.stopCleanup = startCleanup(cache.Start, cache.Stop)
 	return store, nil
 }
 
@@ -151,7 +151,7 @@ func (s *SemanticStore) Metrics() SemanticMetrics {
 
 // Close stops the background eviction goroutine. It is idempotent.
 func (s *SemanticStore) Close() error {
-	s.closeOnce.Do(func() { s.cache.Stop() })
+	s.stopCleanup()
 	return nil
 }
 

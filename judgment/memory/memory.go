@@ -134,8 +134,8 @@ type entry struct {
 
 // Store is an exact-hit judgment cache backed by ttlcache.
 type Store struct {
-	cache     *ttlcache.Cache[Key, entry]
-	closeOnce sync.Once
+	cache       *ttlcache.Cache[Key, entry]
+	stopCleanup func()
 }
 
 // New creates a Store and starts its background eviction goroutine, which
@@ -158,10 +158,7 @@ func New(opts ...Option) (*Store, error) {
 		cacheOpts = append(cacheOpts, ttlcache.WithDisableTouchOnHit[Key, entry]())
 	}
 	cache := ttlcache.New[Key, entry](cacheOpts...)
-	store := &Store{cache: cache}
-	// Cleanup goroutine: ttlcache.Start blocks until Close calls Stop.
-	go cache.Start()
-	return store, nil
+	return &Store{cache: cache, stopCleanup: startCleanup(cache.Start, cache.Stop)}, nil
 }
 
 // GetChoice returns the cached choice for key. ok is false when no entry
@@ -259,8 +256,29 @@ func (s *Store) Metrics() Metrics {
 // Close stops the background eviction goroutine. Entries stay readable
 // until they expire lazily. Close is idempotent and always returns nil.
 func (s *Store) Close() error {
-	s.closeOnce.Do(func() { s.cache.Stop() })
+	s.stopCleanup()
 	return nil
+}
+
+// startCleanup returns an idempotent stop that joins the eviction worker.
+// ttlcache.Stop is a no-op until Start has entered its event loop. If Close
+// wins that race, retry the stop until the worker acknowledges its exit.
+func startCleanup(start, stop func()) func() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		start()
+	}()
+	return sync.OnceFunc(func() {
+		for {
+			stop()
+			select {
+			case <-done:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	})
 }
 
 func validateKey(key Key, primitive Primitive) error {
