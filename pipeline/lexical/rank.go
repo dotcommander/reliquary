@@ -58,9 +58,6 @@ func RankByScore(results []Candidate) RankedList {
 	assignMissingScoreSpace(out, ScoreSpaceProvider)
 	out.Sort()
 	assignRanks(out)
-	if out == nil {
-		return RankedList{}
-	}
 	return out
 }
 
@@ -100,9 +97,6 @@ func RankByOrder(results []Result, source string, scoreSpace ScoreSpace) RankedL
 		if out[i].ScoreSpace == ScoreSpaceRankOnly {
 			out[i].Score = 1.0 / float64(out[i].Rank)
 		}
-	}
-	if out == nil {
-		return RankedList{}
 	}
 	return out
 }
@@ -201,9 +195,6 @@ func FuseRRFByID(inputs []FusionInput, options FusionOptions) RankedList {
 		fused = fused[:options.Limit]
 	}
 	assignRanks(fused)
-	if fused == nil {
-		return RankedList{}
-	}
 	return fused
 }
 

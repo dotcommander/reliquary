@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	indexcontract "github.com/dotcommander/reliquary/index"
@@ -106,5 +107,74 @@ func TestMigrateUpgradesLegacyStateVersionAndRepairsFTS(t *testing.T) {
 	}
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM reliquary_index_fts WHERE id = 'orphan'`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("orphan FTS row count = %d, err = %v", count, err)
+	}
+}
+
+func TestMigrateAndRepairPreserveUnownedFTS(t *testing.T) {
+	for _, schema := range []struct {
+		name, create string
+	}{
+		{"independent FTS", `CREATE VIRTUAL TABLE docs_fts USING fts5(id UNINDEXED, content, filename)`},
+		{"ordinary table", `CREATE TABLE docs_fts (id TEXT, content TEXT, filename TEXT)`},
+		{"temporary shadow", `CREATE TEMP TABLE DOCS_FTS (id TEXT, content TEXT, filename TEXT)`},
+		{"different FTS schema", `CREATE VIRTUAL TABLE docs_fts USING fts5(id, content, filename)`},
+	} {
+		for _, repair := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/repair=%t", schema.name, repair), func(t *testing.T) {
+				ctx := t.Context()
+				db := openTestDB(t)
+				if _, err := db.ExecContext(ctx, schema.create); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.ExecContext(ctx, `INSERT INTO docs_fts VALUES ('caller', 'keep this', 'caller.txt')`); err != nil {
+					t.Fatal(err)
+				}
+				idx, err := New(db, Config{Table: "docs"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if repair {
+					err = idx.RepairFTS(ctx)
+				} else {
+					err = idx.Migrate(ctx)
+				}
+				if err == nil {
+					t.Fatal("expected migration to reject unowned table")
+				}
+				var content string
+				if err := db.QueryRowContext(ctx, `SELECT content FROM docs_fts WHERE id='caller'`).Scan(&content); err != nil || content != "keep this" {
+					t.Fatalf("caller row = %q, err = %v", content, err)
+				}
+				var count int
+				if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name='docs'`).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("base table count = %d, err = %v", count, err)
+				}
+			})
+		}
+	}
+}
+
+func TestMigrateRejectsUnownedFTSEvenWithAdapterBase(t *testing.T) {
+	ctx := t.Context()
+	db := openTestDB(t)
+	for _, statement := range []string{
+		`CREATE TABLE docs (id TEXT PRIMARY KEY, document_id TEXT NOT NULL, filename TEXT NOT NULL, content TEXT NOT NULL, metadata TEXT NOT NULL, embedding TEXT NOT NULL)`,
+		`CREATE TABLE docs_fts (id TEXT, content TEXT, filename TEXT)`,
+		`INSERT INTO docs_fts VALUES ('caller', 'keep this', '')`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idx, err := New(db, Config{Table: "docs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.RepairFTS(ctx); err == nil {
+		t.Fatal("expected rejection")
+	}
+	var content string
+	if err := db.QueryRowContext(ctx, `SELECT content FROM docs_fts WHERE id='caller'`).Scan(&content); err != nil || content != "keep this" {
+		t.Fatalf("caller row = %q, err = %v", content, err)
 	}
 }

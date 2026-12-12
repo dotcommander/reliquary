@@ -35,16 +35,17 @@ func (b *embedderBridge) EmbedBatch(ctx context.Context, texts []string) ([][]fl
 		return nil, nil
 	}
 
-	result, err := b.embedder.Embed(ctx, embedding.Request{
+	request := embedding.Request{
 		Model:  b.model,
 		Inputs: texts,
 		Kind:   b.kind,
-	})
+	}
+	result, err := b.embedder.Embed(ctx, request)
 	if err != nil {
 		return nil, err
 	}
-	if len(result.Vectors) != len(texts) {
-		return nil, embedding.ErrInvalidResult
+	if err := embedding.ValidateResult(request, result); err != nil {
+		return nil, err
 	}
 
 	vectors := make([][]float32, len(result.Vectors))

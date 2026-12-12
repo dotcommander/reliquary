@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.21.0 (2026-12-12)
+
+### Added
+
+- The in-memory, PostgreSQL and SQLite indexes now read both reciprocal rank
+  fusion (RRF) rankings from one snapshot. Custom indexes can opt in with
+  `index.PairedCandidateSearcher`.
+- PostgreSQL and SQLite now persist `RecencyScore` and `ImportanceScore` on
+  upsert and document replacement.
+
+### Fixed
+
+- Keep the first payload and scoring signals for duplicate IDs within an RRF
+  ranking. Reject conflicting document revisions found by separate searches.
+- Keep SQLite operations in the main database. Reject temporary table name
+  collisions and unsupported schemas during migration and full-text repair.
+- Reject malformed embedding batches and honor cancellation even when the
+  embedder returns successfully.
+
+### Upgrade
+
+- Run `Migrate(ctx)` on existing PostgreSQL and SQLite indexes before use.
+  Existing rows default to zero for both scores. Re-ingest or upsert documents
+  to supply historical scores.
+
 ## v0.20.0 (2026-12-02)
 
 ### Fixed

@@ -37,9 +37,9 @@ This document outlines the strict behavioral contracts, storage invariants, and 
 - Any embedding, index, reranker, cancellation, or reranker-validation failure returns `nil` and the error; partial result matrices are never returned.
 
 ### Reciprocal Rank Fusion
-- `WithRRF(k)` replaces the default single-call weighted ordering with two sequential `Index.Search` calls for each nonblank query: vector populated with blank text, then text populated with a nil vector. Values `k <= 0`, `NaN`, and infinity use `60`; the last `WithRRF` option wins.
+- `WithRRF(k)` replaces the default weighted ordering with two rankings for each nonblank query: vector populated with blank text, then text populated with a nil vector. Built-in indexes use a single snapshot via `index.PairedCandidateSearcher`; other indexes fall back to sequential scored or ordinary searches. Values `k <= 0`, `NaN`, and infinity use `60`; the last `WithRRF` option wins.
 - `CandidateLimit` and a fresh filter map apply independently to each lane. The fused union may contain up to twice the candidate limit.
-- Fusion uses `pipeline/lexical.FuseRRFByID`. Overlapping IDs receive both rank contributions, while duplicate IDs within one lane contribute only their first rank. Exact fused ties use ascending ID.
+- Fusion uses `pipeline/lexical.FuseRRFByID`. Overlapping IDs receive both rank contributions, while duplicate IDs within one lane contribute only their first rank, payload and raw signals. Exact fused ties use ascending ID.
 - Nil candidates are skipped. Blank result IDs fail the search. For overlapping IDs, the vector-lane result supplies the returned payload; lexical-only results remain eligible.
 - Raw RRF scores are normalized by `(k+1) / nonemptyLaneCount` and stored in `CombinedScore`. Empty successful lanes are valid; two empty lanes return no results.
 - Hybrid component fields are computed over the fused union for diagnostics. App-level `WithWeights` does not affect RRF order or final `CombinedScore`.
@@ -117,6 +117,8 @@ This document outlines the strict behavioral contracts, storage invariants, and 
 
 ### Schema & Index State Tables
 - `adapter/postgres` and `adapter/sqlite` migrations create an adapter-owned index-space state table to persist index identity and vector dimension metadata across process restarts.
+- Run `Migrate(ctx)` on each existing SQL index before using this version. Both SQL adapters persist caller-supplied `RecencyScore` and `ImportanceScore` on upsert and document replacement. Added columns `recency_score` and `importance_score` default to zero for legacy rows. Re-ingest or upsert to supply historical values that older adapters did not store.
+- SQLite data operations target `main`, regardless of connection-local temporary tables. Migration and FTS repair reject temporary name collisions and unsupported base, state or FTS layouts before modifying the schema.
 - `adapter/sqlite` candidate bounds apply when `IndexQuery.Limit` is zero; positive limits are never truncated below the requested count.
 
 ---

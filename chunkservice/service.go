@@ -141,6 +141,9 @@ func (s *Service) semanticChunks(ctx context.Context, req Request) ([]chunking.C
 		return nil, fmt.Errorf("failed to create semantic chunker: %w", err)
 	}
 	chunks := semanticChunker.ChunkSemantic(ctx, req.Text, req.ChunkSize, req.Overlap)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := latch.Err(); err != nil {
 		return nil, fmt.Errorf("semantic strategy: embedding failed mid-run; refusing to emit fallback chunks as semantic: %w", err)
 	}
@@ -160,6 +163,9 @@ type validatingBatchEmbedder struct {
 
 func (v validatingBatchEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	vectors, err := v.inner.EmbedBatch(ctx, texts)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -248,11 +254,17 @@ func (s *Service) embedChunks(ctx context.Context, chunks []Chunk, metadata *Met
 		texts[i] = c.Text
 	}
 	vectors, err := s.embedder.EmbedBatch(ctx, texts)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("embed chunks: %w", ctxErr)
+	}
 	if err != nil {
 		return fmt.Errorf("embed chunks: %w", err)
 	}
 	if len(vectors) != len(chunks) {
 		return fmt.Errorf("embed chunks: provider returned %d vectors for %d chunks", len(vectors), len(chunks))
+	}
+	if err := validateEmbeddingBatch(vectors, len(chunks)); err != nil {
+		return fmt.Errorf("embed chunks: %w", err)
 	}
 	for i, v := range vectors {
 		chunks[i].Embedding = v

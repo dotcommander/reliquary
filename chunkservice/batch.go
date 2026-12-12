@@ -20,6 +20,9 @@ func (s *Service) ProcessBatch(ctx context.Context, req BatchRequest) (*BatchRes
 	results := make([]BatchResult, len(req.Texts))
 	for i, text := range req.Texts {
 		resp, err := s.Process(ctx, req.ToChunkRequest(text))
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		switch {
 		case err == nil:
 			results[i] = BatchResult{Index: i, Response: resp}

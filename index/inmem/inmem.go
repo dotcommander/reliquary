@@ -195,19 +195,26 @@ func (i *Index) searchItems(ctx context.Context, query indexcontract.IndexQuery)
 	if err := indexutil.ValidateFilter(query.Filter); err != nil {
 		return nil, fmt.Errorf("reliquary index: %w", err)
 	}
-	i.mu.RLock()
-	items := make([]*retrieval.Result, 0, len(i.items))
-	for _, item := range i.items {
-		if err := ctx.Err(); err != nil {
-			i.mu.RUnlock()
-			return nil, err
-		}
-		items = append(items, item)
+	items, space, err := i.snapshot(ctx)
+	if err != nil {
+		return nil, err
 	}
-	space := i.space
-	i.mu.RUnlock()
 	if err := space.ValidateQuery(query); err != nil {
 		return nil, err
 	}
 	return items, nil
+}
+
+// Writers replace stored pointers, so a snapshot remains stable after unlock.
+func (i *Index) snapshot(ctx context.Context) ([]*retrieval.Result, indexutil.Space, error) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	items := make([]*retrieval.Result, 0, len(i.items))
+	for _, item := range i.items {
+		if err := ctx.Err(); err != nil {
+			return nil, indexutil.Space{}, err
+		}
+		items = append(items, item)
+	}
+	return items, i.space, nil
 }

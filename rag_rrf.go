@@ -17,66 +17,37 @@ func (a *App) searchEmbeddedRRF(ctx context.Context, query string, vector embedd
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	vectorItems, vectorRaw, err := a.searchRRFLane(ctx, IndexQuery{
-		Identity: a.indexIdentity,
-		Vector:   slices.Clone(vector),
-		RawText:  query,
-		Limit:    cfg.candidateLimit,
-		Filter:   cloneSearchFilter(cfg.filter),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reliquary search vector lane: %w", err)
+	vectorQuery := IndexQuery{
+		Identity: a.indexIdentity, Vector: slices.Clone(vector), RawText: query,
+		Limit: cfg.candidateLimit, Filter: cloneSearchFilter(cfg.filter),
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	vectorRanked, vectorByID, err := cloneRRFLane("vector", vectorItems)
-	if err != nil {
-		return nil, err
+	lexicalQuery := IndexQuery{
+		Identity: a.indexIdentity, Text: query, RawVector: slices.Clone(vector),
+		Limit: cfg.candidateLimit, Filter: cloneSearchFilter(cfg.filter),
 	}
 	_, owned := a.index.(indexcontract.OwnedResults)
-	if !owned {
-		// A custom index may reuse or mutate its vector payload during the
-		// lexical call. Snapshot each vector ID before entering that lane.
-		for id, item := range vectorByID {
-			vectorByID[id] = indexutil.Clone(item)
-		}
-	}
-	lexicalItems, lexicalRaw, err := a.searchRRFLane(ctx, IndexQuery{
-		Identity:  a.indexIdentity,
-		Text:      query,
-		RawVector: slices.Clone(vector),
-		Limit:     cfg.candidateLimit,
-		Filter:    cloneSearchFilter(cfg.filter),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reliquary search lexical lane: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	lexicalRanked, lexicalByID, err := cloneRRFLane("lexical", lexicalItems)
+	v, l, err := a.rrfLanes(ctx, vectorQuery, lexicalQuery, owned)
 	if err != nil {
 		return nil, err
 	}
+	vectorRanked, lexicalRanked := v.ranked, l.ranked
+	vectorByID, lexicalByID := v.byID, l.byID
+	vectorRaw, lexicalRaw := v.raw, l.raw
 	inputs := make([]pipelinelexical.FusionInput, 0, 2)
-	nonemptyLaneCount := 0
 	if len(vectorRanked) > 0 {
 		inputs = append(inputs, pipelinelexical.FusionInput{Source: "vector", Candidates: vectorRanked})
-		nonemptyLaneCount++
 	}
 	if len(lexicalRanked) > 0 {
 		inputs = append(inputs, pipelinelexical.FusionInput{Source: "lexical", Candidates: lexicalRanked})
-		nonemptyLaneCount++
 	}
-	if nonemptyLaneCount == 0 {
+	if len(inputs) == 0 {
 		return nil, nil
 	}
 
 	fused := pipelinelexical.FuseRRFByID(inputs, pipelinelexical.FusionOptions{K: cfg.rrfK})
 	ranked := make([]*retrieval.Result, 0, len(fused))
 	rrfScores := make(map[string]float64, len(fused))
-	normalize := (cfg.rrfK + 1) / float64(nonemptyLaneCount)
+	normalize := (cfg.rrfK + 1) / float64(len(inputs))
 	for _, candidate := range fused {
 		item := vectorByID[candidate.ID]
 		if item == nil {

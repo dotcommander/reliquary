@@ -111,13 +111,18 @@ func (i *Index) Migrate(ctx context.Context) error {
 		content text NOT NULL DEFAULT '',
 		metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
 		embedding vector,
-		index_identity text NOT NULL DEFAULT ''
+		index_identity text NOT NULL DEFAULT '',
+		recency_score double precision NOT NULL DEFAULT 0,
+		importance_score double precision NOT NULL DEFAULT 0
 	)`, i.quoted)
 	if _, err := tx.Exec(ctx, query); err != nil {
 		return fmt.Errorf("create postgres index table: %w", err)
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN IF NOT EXISTS index_identity text NOT NULL DEFAULT ''`, i.quoted)); err != nil {
 		return fmt.Errorf("add postgres index identity: %w", err)
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN IF NOT EXISTS recency_score double precision NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS importance_score double precision NOT NULL DEFAULT 0`, i.quoted)); err != nil {
+		return fmt.Errorf("add postgres salience scores: %w", err)
 	}
 	documentIndex := (pgx.Identifier{boundedIndexName(i.table, "document_id")}).Sanitize()
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s (document_id)`, documentIndex, i.quoted)); err != nil {
@@ -295,25 +300,50 @@ func (i *Index) Search(ctx context.Context, query indexcontract.IndexQuery) ([]*
 }
 
 func (i *Index) searchItems(ctx context.Context, query indexcontract.IndexQuery) ([]*retrieval.Result, error) {
-	if err := ctx.Err(); err != nil {
+	set := indexutil.CandidateSet{Query: query}
+	if err := i.readCandidates(ctx, &set); err != nil {
 		return nil, err
 	}
-	if err := indexutil.ValidateFilter(query.Filter); err != nil {
-		return nil, fmt.Errorf("postgres index: %w", err)
+	return set.Items, nil
+}
+
+func (i *Index) readCandidates(ctx context.Context, sets ...*indexutil.CandidateSet) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, set := range sets {
+		if err := indexutil.ValidateFilter(set.Query.Filter); err != nil {
+			return set.WrapError(fmt.Errorf("postgres index: %w", err))
+		}
 	}
 	tx, err := i.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
-		return nil, fmt.Errorf("begin postgres index search: %w", err)
+		return fmt.Errorf("begin postgres index search: %w", err)
 	}
 	defer rollback(ctx, tx)
 	space, err := i.readState(ctx, tx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := space.ValidateQuery(query); err != nil {
-		return nil, err
+	for _, set := range sets {
+		if err := ctx.Err(); err != nil {
+			return set.WrapError(err)
+		}
+		if err := space.ValidateQuery(set.Query); err != nil {
+			return set.WrapError(err)
+		}
+		set.Items, err = i.searchItemsInTx(ctx, tx, set.Query)
+		if err != nil {
+			return set.WrapError(err)
+		}
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit postgres index search: %w", err)
+	}
+	return nil
+}
 
+func (i *Index) searchItemsInTx(ctx context.Context, tx pgx.Tx, query indexcontract.IndexQuery) ([]*retrieval.Result, error) {
 	sqlQuery, args, err := i.searchQuery(query)
 	if err != nil {
 		return nil, err
@@ -332,7 +362,7 @@ func (i *Index) searchItems(ctx context.Context, query indexcontract.IndexQuery)
 		var item retrieval.Result
 		var metadata []byte
 		var vector *pgvector.Vector
-		if err := rows.Scan(&item.ID, &item.DocumentID, &item.Filename, &item.Content, &metadata, &vector, &item.IndexIdentity); err != nil {
+		if err := rows.Scan(&item.ID, &item.DocumentID, &item.Filename, &item.Content, &metadata, &vector, &item.IndexIdentity, &item.RecencyScore, &item.ImportanceScore); err != nil {
 			return nil, fmt.Errorf("scan postgres index result: %w", err)
 		}
 		if len(metadata) > 0 {
@@ -353,10 +383,6 @@ func (i *Index) searchItems(ctx context.Context, query indexcontract.IndexQuery)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate postgres index results: %w", err)
-	}
-	rows.Close()
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit postgres index search: %w", err)
 	}
 	return items, nil
 }
@@ -478,7 +504,7 @@ func (i *Index) searchQuery(query indexcontract.IndexQuery) (string, []any, erro
 		args = append(args, pgvector.NewVector(values))
 		order = fmt.Sprintf(`embedding <=> $%d NULLS LAST, id ASC`, len(args))
 	}
-	statement := fmt.Sprintf(`SELECT id, document_id, filename, content, metadata, embedding, index_identity FROM %s`, i.quoted)
+	statement := fmt.Sprintf(`SELECT id, document_id, filename, content, metadata, embedding, index_identity, recency_score, importance_score FROM %s`, i.quoted)
 	if i.lexicalCandidateLimit > 0 && strings.TrimSpace(query.Text) != "" && len(query.Vector) == 0 {
 		return i.lexicalCandidateQuery(statement, where, args, query)
 	}

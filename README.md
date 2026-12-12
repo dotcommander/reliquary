@@ -5,7 +5,7 @@ features. Start in memory, then bring your own embedder and index when you need
 production storage and retrieval quality.
 
 ```sh
-go get github.com/dotcommander/reliquary@v0.20.0
+go get github.com/dotcommander/reliquary@v0.21.0
 ```
 
 ```go
@@ -94,6 +94,10 @@ examples and tests, but it is not a production embedding model.
   fusion. It does not add BM25 or another lexical engine; your index supplies
   both rankings. Each lane receives the candidate limit independently. Values
   at or below zero and non-finite values use the standard RRF constant `60`.
+  The built-in indexes use a single snapshot for both rankings. Custom indexes
+  can implement `index.PairedCandidateSearcher` for the same guarantee. With
+  separate calls, conflicting payloads for a shared result ID with a document
+  owner fail the search. Changes affecting only one ranking can go undetected.
 
 - Add a per-search cross-encoder after hybrid scoring and before TopK or MMR:
 

@@ -78,10 +78,11 @@ func (i *Index) checkRetainedIDs(ctx context.Context, tx pgx.Tx, items []*retrie
 }
 
 func (i *Index) upsertQuery() string {
-	return fmt.Sprintf(`INSERT INTO %s (id, document_id, filename, content, metadata, embedding, index_identity)
-		VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
+	return fmt.Sprintf(`INSERT INTO %s (id, document_id, filename, content, metadata, embedding, index_identity, recency_score, importance_score)
+		VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9)
 		ON CONFLICT (id) DO UPDATE SET document_id = EXCLUDED.document_id, filename = EXCLUDED.filename,
-		content = EXCLUDED.content, metadata = EXCLUDED.metadata, embedding = EXCLUDED.embedding, index_identity = EXCLUDED.index_identity`, i.quoted)
+		content = EXCLUDED.content, metadata = EXCLUDED.metadata, embedding = EXCLUDED.embedding, index_identity = EXCLUDED.index_identity,
+		recency_score = EXCLUDED.recency_score, importance_score = EXCLUDED.importance_score`, i.quoted)
 }
 
 func itemArguments(item *retrieval.Result) ([]any, error) {
@@ -97,7 +98,7 @@ func itemArguments(item *retrieval.Result) ([]any, error) {
 		}
 		vector = pgvector.NewVector(values)
 	}
-	return []any{item.ID, item.DocumentID, item.Filename, item.Content, metadata, vector, item.IndexIdentity}, nil
+	return []any{item.ID, item.DocumentID, item.Filename, item.Content, metadata, vector, item.IndexIdentity, item.RecencyScore, item.ImportanceScore}, nil
 }
 
 func (i *Index) writeBatchedItems(ctx context.Context, tx pgx.Tx, items []*retrieval.Result, operation string) error {

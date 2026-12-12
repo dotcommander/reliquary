@@ -151,3 +151,49 @@ func TestReplaceDocumentsFailureKeepsDocumentMembership(t *testing.T) {
 		t.Fatalf("failed replacement changed retained membership: %v %v", idx.items, idx.documents)
 	}
 }
+
+func TestSearchScoredPairDuringReplacement(t *testing.T) {
+	ctx := context.Background()
+	idx := New()
+	replace := func(content string) error {
+		row := &retrieval.Result{ID: "doc#0", DocumentID: "doc", IndexIdentity: "space", Content: content, Embedding: []float64{1, 0}}
+		return idx.ReplaceDocuments(ctx, []indexcontract.DocumentReplacement{{DocumentID: "doc", Results: []*retrieval.Result{row}}})
+	}
+	if err := replace("query old"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for n := range 200 {
+			if err := replace([]string{"query new", "query old"}[n%2]); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	defer func() {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	vector := indexcontract.IndexQuery{Identity: "space", Vector: []float32{1, 0}}
+	lexical := indexcontract.IndexQuery{Identity: "space", Text: "query"}
+	for range 100 {
+		v, l, err := idx.SearchScoredPair(ctx, vector, lexical)
+		if err != nil || len(v) != 1 || len(l) != 1 {
+			t.Fatalf("pair = %v, %v, %v", v, l, err)
+		}
+		if v[0].Result.Content != l[0].Result.Content {
+			t.Fatalf("mixed revisions: %q and %q", v[0].Result.Content, l[0].Result.Content)
+		}
+		v[0].Result.Embedding[0] = 9
+		if l[0].Result.Embedding[0] != 1 {
+			t.Fatal("paired results alias each other")
+		}
+	}
+	lexical.Identity = "wrong"
+	if v, l, err := idx.SearchScoredPair(ctx, vector, lexical); !errors.Is(err, indexcontract.ErrIdentityMismatch) || v != nil || l != nil {
+		t.Fatalf("partial pair on mismatch: %v, %v, %v", v, l, err)
+	}
+}

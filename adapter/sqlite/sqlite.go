@@ -68,9 +68,9 @@ func New(db *sql.DB, cfg Config) (*Index, error) {
 		table:            cfg.Table,
 		ftsTable:         ftsTable,
 		stateTable:       stateTable,
-		quotedTable:      quoteIdentifier(cfg.Table),
-		quotedFTSTable:   quoteIdentifier(ftsTable),
-		quotedStateTable: quoteIdentifier(stateTable),
+		quotedTable:      "main." + quoteIdentifier(cfg.Table),
+		quotedFTSTable:   "main." + quoteIdentifier(ftsTable),
+		quotedStateTable: "main." + quoteIdentifier(stateTable),
 		candidateLimit:   cfg.CandidateLimit,
 	}, nil
 }
@@ -194,7 +194,13 @@ func (i *Index) writeItem(ctx context.Context, tx *sql.Tx, item *retrieval.Resul
 	if err != nil {
 		return fmt.Errorf("sqlite index: encode embedding for %q: %w", item.ID, err)
 	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s (id, document_id, filename, content, metadata, embedding, index_identity) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id, filename=excluded.filename, content=excluded.content, metadata=excluded.metadata, embedding=excluded.embedding, index_identity=excluded.index_identity`, i.quotedTable), item.ID, item.DocumentID, item.Filename, item.Content, string(metadata), string(embedding), item.IndexIdentity); err != nil {
+	statement := fmt.Sprintf(`INSERT INTO %s (id, document_id, filename, content, metadata, embedding, index_identity, recency_score, importance_score)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id, filename=excluded.filename,
+		content=excluded.content, metadata=excluded.metadata, embedding=excluded.embedding, index_identity=excluded.index_identity,
+		recency_score=excluded.recency_score, importance_score=excluded.importance_score`, i.quotedTable)
+	if _, err := tx.ExecContext(ctx, statement, item.ID, item.DocumentID, item.Filename, item.Content,
+		string(metadata), string(embedding), item.IndexIdentity, item.RecencyScore, item.ImportanceScore); err != nil {
 		return fmt.Errorf("sqlite index: upsert %q: %w", item.ID, err)
 	}
 	if deletePriorFTS {
@@ -251,32 +257,44 @@ func (i *Index) Search(ctx context.Context, query indexcontract.IndexQuery) ([]*
 }
 
 func (i *Index) searchItems(ctx context.Context, query indexcontract.IndexQuery) ([]*retrieval.Result, error) {
-	if err := ctx.Err(); err != nil {
+	set := indexutil.CandidateSet{Query: query}
+	if err := i.readCandidates(ctx, &set); err != nil {
 		return nil, err
 	}
-	if err := indexutil.ValidateFilter(query.Filter); err != nil {
-		return nil, fmt.Errorf("sqlite index: %w", err)
-	}
-	var candidates []*retrieval.Result
-	err := withTx(ctx, i.db, func(tx *sql.Tx) error {
-		var err error
-		candidates, err = i.searchSnapshot(ctx, tx, query)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return candidates, nil
+	return set.Items, nil
 }
 
-func (i *Index) searchSnapshot(ctx context.Context, tx *sql.Tx, query indexcontract.IndexQuery) ([]*retrieval.Result, error) {
-	space, err := i.readState(ctx, tx)
-	if err != nil {
-		return nil, err
+func (i *Index) readCandidates(ctx context.Context, sets ...*indexutil.CandidateSet) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if err := space.ValidateQuery(query); err != nil {
-		return nil, err
+	for _, set := range sets {
+		if err := indexutil.ValidateFilter(set.Query.Filter); err != nil {
+			return set.WrapError(fmt.Errorf("sqlite index: %w", err))
+		}
 	}
+	return withTx(ctx, i.db, func(tx *sql.Tx) error {
+		space, err := i.readState(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, set := range sets {
+			if err := ctx.Err(); err != nil {
+				return set.WrapError(err)
+			}
+			if err := space.ValidateQuery(set.Query); err != nil {
+				return set.WrapError(err)
+			}
+			set.Items, err = i.searchItemsInTx(ctx, tx, set.Query)
+			if err != nil {
+				return set.WrapError(err)
+			}
+		}
+		return nil
+	})
+}
+
+func (i *Index) searchItemsInTx(ctx context.Context, tx *sql.Tx, query indexcontract.IndexQuery) ([]*retrieval.Result, error) {
 	where, args, err := buildFilters(query.Filter)
 	if err != nil {
 		return nil, err
@@ -296,11 +314,13 @@ func (i *Index) searchSnapshot(ctx context.Context, tx *sql.Tx, query indexcontr
 		} else {
 			where = " WHERE "
 		}
-		where += i.quotedFTSTable + " MATCH ?"
+		// MATCH and bm25 take the hidden FTS column, not a schema-qualified table.
+		ftsColumn := "f." + quoteIdentifier(i.ftsTable)
+		where += ftsColumn + " MATCH ?"
 		args = append(args, plainTextFTSQuery(query.Text))
-		orderBy = "bm25(" + i.quotedFTSTable + "), r.id"
+		orderBy = "bm25(" + ftsColumn + "), r.id"
 	}
-	statement := fmt.Sprintf(`SELECT r.id, r.document_id, r.filename, r.content, r.metadata, r.embedding, r.index_identity FROM %s%s ORDER BY %s`, from, where, orderBy)
+	statement := fmt.Sprintf(`SELECT r.id, r.document_id, r.filename, r.content, r.metadata, r.embedding, r.index_identity, r.recency_score, r.importance_score FROM %s%s ORDER BY %s`, from, where, orderBy)
 	statement, args = boundCandidateQuery(statement, args, query.Filter, limit)
 	rows, err := tx.QueryContext(ctx, statement, args...)
 	if err != nil {
@@ -314,7 +334,7 @@ func (i *Index) searchSnapshot(ctx context.Context, tx *sql.Tx, query indexcontr
 		}
 		var item retrieval.Result
 		var metadata, embedding string
-		if err := rows.Scan(&item.ID, &item.DocumentID, &item.Filename, &item.Content, &metadata, &embedding, &item.IndexIdentity); err != nil {
+		if err := rows.Scan(&item.ID, &item.DocumentID, &item.Filename, &item.Content, &metadata, &embedding, &item.IndexIdentity, &item.RecencyScore, &item.ImportanceScore); err != nil {
 			return nil, err
 		}
 		decoder := json.NewDecoder(bytes.NewBufferString(metadata))

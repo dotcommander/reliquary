@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
+	"regexp"
 )
 
 // Migrate creates only the retrieval-owned schema and is safe to repeat.
@@ -15,26 +15,30 @@ func (i *Index) Migrate(ctx context.Context) error {
 
 func (i *Index) migrateFTS(ctx context.Context, repair bool) error {
 	return withTx(ctx, i.db, func(tx *sql.Tx) error {
-		var ftsExisted bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)`, i.ftsTable).Scan(&ftsExisted); err != nil {
+		// Refuse ambiguous migration targets even though data operations pin main.
+		var shadowed, ftsExisted bool
+		if err := tx.QueryRowContext(ctx, `SELECT
+			EXISTS(SELECT 1 FROM sqlite_temp_master WHERE name COLLATE NOCASE IN (?, ?, ?)),
+			EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=? COLLATE NOCASE)`,
+			i.table, i.ftsTable, i.stateTable, i.ftsTable).Scan(&shadowed, &ftsExisted); err != nil {
 			return fmt.Errorf("migrate sqlite FTS schema: %w", err)
 		}
-		statements := []string{
-			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id TEXT PRIMARY KEY, document_id TEXT NOT NULL, filename TEXT NOT NULL, content TEXT NOT NULL, metadata TEXT NOT NULL, embedding TEXT NOT NULL, index_identity TEXT NOT NULL DEFAULT '')`, i.quotedTable),
-			fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s(document_id)`, quoteIdentifier(i.table+"_document_id"), i.quotedTable),
-			fmt.Sprintf(`CREATE VIRTUAL TABLE IF NOT EXISTS %s USING fts5(id UNINDEXED, content, filename)`, i.quotedFTSTable),
-			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), index_identity TEXT, embedding_dimension INTEGER CHECK (embedding_dimension IS NULL OR embedding_dimension > 0), fts_version INTEGER NOT NULL DEFAULT 0)`, i.quotedStateTable),
+		if shadowed {
+			return fmt.Errorf("sqlite index: temporary object shadows the schema for %q", i.table)
+		}
+		if ftsExisted {
+			if err := i.validateExistingFTS(ctx, tx); err != nil {
+				return err
+			}
+		}
+		statements, err := i.schemaStatements(ctx, tx, ftsExisted)
+		if err != nil {
+			return err
 		}
 		for _, statement := range statements {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("migrate sqlite index: %w", err)
 			}
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN index_identity TEXT NOT NULL DEFAULT ''`, i.quotedTable)); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
-			return fmt.Errorf("migrate sqlite index identity: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN fts_version INTEGER NOT NULL DEFAULT 0`, i.quotedStateTable)); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
-			return fmt.Errorf("migrate sqlite FTS version: %w", err)
 		}
 		// Continue validating identity/dimension drift even when the FTS
 		// generation is already current.
@@ -50,6 +54,23 @@ func (i *Index) migrateFTS(ctx context.Context, repair bool) error {
 		}
 		return i.rebuildFTS(ctx, tx)
 	})
+}
+
+// An existing FTS table is safe to rebuild only when it has the adapter's
+// schema and an existing base table has the supported current or legacy schema.
+// Legacy indexes have no ownership marker, so their matching schema is the
+// strongest available evidence of ownership.
+var ownedFTSSchema = regexp.MustCompile(`(?is)^\s*CREATE\s+VIRTUAL\s+TABLE\s+.+?\s+USING\s+fts5\s*\(\s*id\s+UNINDEXED\s*,\s*content\s*,\s*filename\s*\)\s*$`)
+
+func (i *Index) validateExistingFTS(ctx context.Context, tx *sql.Tx) error {
+	var definition sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT sql FROM main.sqlite_master WHERE type='table' AND name=? COLLATE NOCASE`, i.ftsTable).Scan(&definition); err != nil {
+		return fmt.Errorf("sqlite index: inspect FTS table: %w", err)
+	}
+	if !definition.Valid || !ownedFTSSchema.MatchString(definition.String) {
+		return fmt.Errorf("sqlite index: existing FTS table %q has an unsupported schema", i.ftsTable)
+	}
+	return nil
 }
 
 // currentFTSVersion records when this adapter last rebuilt FTS from the base table.

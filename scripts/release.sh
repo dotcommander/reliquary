@@ -82,7 +82,7 @@ apply)
 	[ "$#" -eq 1 ] || usage
 	plan=$1
 	[ -f "$plan" ] || { echo "release.sh: plan file not found: $plan" >&2; exit 1; }
-	[ -f go.mod ] && [ -d .git ] || { echo "release.sh: run from the reliquary repository root" >&2; exit 1; }
+	[ -f go.mod ] && [ -e .git ] || { echo "release.sh: run from the reliquary repository root" >&2; exit 1; }
 
 	plan_abs=$(cd "$(dirname "$plan")" && pwd)/$(basename "$plan")
 	plan_rel=$(python3 - "$plan_abs" <<'PY'

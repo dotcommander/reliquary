@@ -272,6 +272,45 @@ func TestProcessRequestIncludeEmbeddings(t *testing.T) {
 	}
 }
 
+func TestProcessRequestRejectsMalformedEmbeddings(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		vectors [][]float32
+		want    string
+	}{
+		{"count", nil, "provider returned 0 vectors for 2 chunks"},
+		{"nil vector", [][]float32{nil, {1}}, "empty embedding vector"},
+		{"ragged", [][]float32{{1}, {1, 2}}, "dimension"},
+		{"nan", [][]float32{{1}, {float32(math.NaN())}}, "non-finite"},
+		{"infinity", [][]float32{{1}, {float32(math.Inf(1))}}, "non-finite"},
+		{"zero vector", [][]float32{{1}, {0}}, "all zeros"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc := New().WithEmbedder(fixedBatchEmbedder{vectors: tc.vectors})
+			resp, err := svc.Process(context.Background(), Request{
+				Text: "abcdefgh", ChunkSize: 4, Strategy: chunking.HardCut, IncludeEmbeddings: true,
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if resp != nil {
+				t.Fatalf("malformed embeddings returned a response: %+v", resp)
+			}
+		})
+	}
+}
+
+type fixedBatchEmbedder struct {
+	vectors [][]float32
+}
+
+func (e fixedBatchEmbedder) EmbedBatch(context.Context, []string) ([][]float32, error) {
+	return e.vectors, nil
+}
+
 // multiStubEmbedder returns one vector per input so include_embeddings can
 // attach in order.
 type multiStubEmbedder struct {

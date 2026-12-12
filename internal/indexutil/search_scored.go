@@ -49,3 +49,42 @@ func SearchScoredCandidates(ctx context.Context, query indexcontract.IndexQuery,
 	}
 	return output, nil
 }
+
+// CandidateSet keeps a query with the rows materialized for it. The adapter
+// fills Items inside its read transaction and releases the connection before
+// returning to the scorer. A single search has no lane label.
+type CandidateSet struct {
+	Query indexcontract.IndexQuery
+	Items []*retrieval.Result
+	lane  string
+}
+
+// WrapError preserves single-search errors and attributes paired failures.
+func (s CandidateSet) WrapError(err error) error {
+	if err == nil || s.lane == "" {
+		return err
+	}
+	return fmt.Errorf("%s lane: %w", s.lane, err)
+}
+
+// SearchScoredPair reads both sets in one snapshot and scores detached rows.
+// A failed read (including commit) or score never publishes a partial pair.
+func SearchScoredPair(ctx context.Context, first, second indexcontract.IndexQuery, read func(context.Context, ...*CandidateSet) error) ([]indexcontract.ScoredCandidate, []indexcontract.ScoredCandidate, error) {
+	vector := CandidateSet{Query: first, lane: "vector"}
+	lexical := CandidateSet{Query: second, lane: "lexical"}
+	if err := read(ctx, &vector, &lexical); err != nil {
+		return nil, nil, err
+	}
+	v, err := SearchScoredCandidates(ctx, first, vector.Items)
+	if err != nil {
+		return nil, nil, vector.WrapError(err)
+	}
+	l, err := SearchScoredCandidates(ctx, second, lexical.Items)
+	if err != nil {
+		return nil, nil, lexical.WrapError(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	return v, l, nil
+}

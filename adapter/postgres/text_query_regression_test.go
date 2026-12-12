@@ -91,6 +91,8 @@ func (r *fixtureRows) Scan(dest ...any) error {
 	*dest[4].(*[]byte) = metadata
 	*dest[5].(**pgvector.Vector) = nil
 	*dest[6].(*string) = item.IndexIdentity
+	*dest[7].(*float64) = item.RecencyScore
+	*dest[8].(*float64) = item.ImportanceScore
 	return nil
 }
 

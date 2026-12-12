@@ -183,6 +183,18 @@ head=$(git -C "$repo" rev-parse HEAD)
 rg -q '^v0.8.0$' "$tmp/apply-output" || fail "apply output omitted tag"
 assert_cleaned_preflight
 
+# A linked checkout has a .git file rather than a directory.
+repo=$tmp/linked-root
+new_repo "$repo"
+linked=$tmp/linked
+git -C "$repo" worktree add -q --detach "$linked" HEAD
+(
+	cd "$linked"
+	"$release_script" plan v0.8.0 > plan.json
+	PATH="$linked/bin:$PATH" "$release_script" apply plan.json >"$tmp/linked-output"
+)
+[ "$(git -C "$repo" rev-list -n 1 v0.8.0)" = "$(git -C "$linked" rev-parse HEAD)" ] || fail "linked worktree tag mismatch"
+
 # If tidy changes module files, apply commits the verified state before tagging it.
 repo=$tmp/tidy-change
 new_repo "$repo"

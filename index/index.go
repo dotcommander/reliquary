@@ -74,7 +74,7 @@ type IdentityDocumentReplacer interface {
 
 // OwnedResults marks indexes whose Search results are detached from stored
 // embeddings and nested JSON metadata. Implementations must also detach
-// SearchScoredCandidates results if they support that optional capability.
+// results from any optional scored or paired search methods they implement.
 type OwnedResults interface {
 	SearchResultsOwned()
 }
@@ -89,6 +89,14 @@ type ScoredCandidate struct {
 // ScoredCandidateSearcher optionally exposes signals from index-side selection.
 type ScoredCandidateSearcher interface {
 	SearchScoredCandidates(ctx context.Context, query IndexQuery) ([]ScoredCandidate, error)
+}
+
+// PairedCandidateSearcher optionally ranks two queries against one consistent
+// snapshot. RRF passes the vector lane first and the lexical lane second.
+// Each lane honors its own filter, limit and raw signal request. An error in
+// either lane must fail the pair without returning partial results.
+type PairedCandidateSearcher interface {
+	SearchScoredPair(ctx context.Context, first, second IndexQuery) ([]ScoredCandidate, []ScoredCandidate, error)
 }
 
 // Resetter is implemented by indexes that can destructively remove every
